@@ -1,11 +1,12 @@
-//! A docstring is a static literal, a span of the compressed blob, or both.
+//! A docstring is a static literal, a span of the doc database, or both.
+//! The database keeps module and type docstrings plain and the others compressed.
 //! `len == 0` means there is no database body. `offset == u32::MAX` is an
 //! explicit empty entry.
 
 #[cfg(feature = "doc")]
 use std::sync::OnceLock;
 
-/// Static text plus an optional span of the compressed doc blob.
+/// Static text plus an optional span of the doc database.
 ///
 /// `text` is a plain docstring, a full `name(sig)\n--\n\nbody` literal, or only
 /// the signature prefix when `len` is the database body.
@@ -93,10 +94,13 @@ pub fn plain_doc(doc: ItemDoc) -> Option<&'static str> {
 #[cfg(feature = "doc")]
 #[inline(never)]
 fn db_slice(offset: u32, len: u32) -> Option<&'static str> {
-    let text = docs();
     let start = offset as usize;
     let end = start.checked_add(len as usize)?;
-    text.get(start..end)
+    let plain = rustpython_doc::PLAIN;
+    match start.checked_sub(plain.len()) {
+        None => plain.get(start..end),
+        Some(start) => docs().get(start..end - plain.len()),
+    }
 }
 
 #[cfg(not(feature = "doc"))]

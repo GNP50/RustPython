@@ -1,6 +1,6 @@
 extern crate alloc;
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -9,23 +9,38 @@ fn main() {
     println!("cargo:rerun-if-changed=src/data.inc.rs");
     let src = fs::read_to_string("src/data.inc.rs").expect("read data.inc.rs");
     let entries = parse_db(&src);
+    // Every startup sets `__doc__` on the builtin types and modules. Their docstrings are stored
+    // uncompressed, so that startup does not have to decompress all the others.
+    let owners: BTreeSet<&str> = entries
+        .iter()
+        .filter_map(|(key, _)| Some(key.rsplit_once('.')?.0))
+        .collect();
+    let groups: (Vec<_>, Vec<_>) = entries
+        .iter()
+        .partition(|(key, _)| !key.contains('.') || owners.contains(key.as_str()));
+    // Offsets run over the plain text first, then over the compressed one.
     let mut text = String::new();
+    let mut plain_len = 0;
     let mut seen: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
-    let mut spans = Vec::with_capacity(entries.len());
-    for (key, doc) in &entries {
-        let span = if doc.is_empty() {
-            (0, 0)
-        } else if let Some(span) = seen.get(doc.as_str()) {
-            *span
-        } else {
-            let offset = u32::try_from(text.len()).expect("doc offset");
-            text.push_str(doc);
-            let len = u32::try_from(doc.len()).expect("doc len");
-            seen.insert(doc.as_str(), (offset, len));
-            (offset, len)
-        };
-        spans.push((key.as_str(), span));
+    let mut spans = BTreeMap::new();
+    for group in <[_; 2]>::from(groups) {
+        plain_len = text.len();
+        for (key, doc) in group {
+            let span = if doc.is_empty() {
+                (0, 0)
+            } else if let Some(span) = seen.get(doc.as_str()) {
+                *span
+            } else {
+                let offset = u32::try_from(text.len()).expect("doc offset");
+                text.push_str(doc);
+                let len = u32::try_from(doc.len()).expect("doc len");
+                seen.insert(doc.as_str(), (offset, len));
+                (offset, len)
+            };
+            spans.insert(key.as_str(), span);
+        }
     }
+    let (plain, packed) = text.split_at(plain_len);
     let mut index = String::from(
         "#[derive(Clone, Copy, Debug)]\n\
          pub struct DocRef {\n\
@@ -35,7 +50,8 @@ fn main() {
          \n\
          pub static DB: &[(&str, DocRef)] = &[\n",
     );
-    for (key, (offset, len)) in spans {
+    for (key, _) in &entries {
+        let (offset, len) = spans[key.as_str()];
         index.push_str("    (");
         index.push_str(&rust_string(key));
         index.push_str(", DocRef { offset: ");
@@ -45,8 +61,9 @@ fn main() {
         index.push_str(" }),\n");
     }
     index.push_str("];\n");
-    let blob = xz::encode_all(text.as_bytes(), 9).expect("xz encode");
+    let blob = xz::encode_all(packed.as_bytes(), 9).expect("xz encode");
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out.join("docs.txt"), plain).expect("write plain docs");
     fs::write(out.join("docs.xz"), blob).expect("write blob");
     fs::write(out.join("index.rs"), index).expect("write index");
 }

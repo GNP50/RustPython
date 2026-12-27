@@ -2,6 +2,10 @@
 
 include!(concat!(env!("OUT_DIR"), "/index.rs"));
 
+/// Docstrings of modules and types. [`DocRef`] offsets start here and go on in [`BLOB`].
+pub static PLAIN: &str = include_str!(concat!(env!("OUT_DIR"), "/docs.txt"));
+
+/// The other docstrings, xz-compressed.
 pub static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/docs.xz"));
 
 const fn cmp_bytes(left: &[u8], right: &[u8]) -> i8 {
@@ -268,11 +272,12 @@ pub mod plain {
 
 #[cfg(test)]
 mod test {
-    use super::{BLOB, DB, class_attr_doc, get, get_attr};
+    use super::{BLOB, DB, PLAIN, class_attr_doc, get, get_attr};
     use crate::plain;
 
     fn text() -> alloc::string::String {
-        let bytes = xz::decode_all(BLOB).unwrap();
+        let mut bytes = PLAIN.as_bytes().to_vec();
+        bytes.extend(xz::decode_all(BLOB).unwrap());
         alloc::string::String::from_utf8(bytes).unwrap()
     }
 
