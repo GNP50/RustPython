@@ -175,6 +175,14 @@ impl PyRange {
         }
     }
 
+    /// Every value and how many there are, when `iter()` would use the native
+    /// integer iterator.
+    pub(crate) fn native_values(&self) -> Option<(impl Iterator<Item = isize>, usize)> {
+        let iter = self.fast_iterator(&self.compute_length(), false)?;
+        let length = iter.length;
+        Some((core::iter::from_fn(move || iter.fast_next()), length))
+    }
+
     fn fast_iterator(&self, length: &BigInt, reverse: bool) -> Option<PyRangeIterator> {
         // CPython uses C long, which can be narrower than isize on Windows.
         let start = c_long::try_from(self.start.as_bigint()).ok()?;

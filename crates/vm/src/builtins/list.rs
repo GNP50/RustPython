@@ -11,7 +11,7 @@ use crate::object::{Traverse, TraverseFn};
 use crate::{
     AsObject, Context, Py, PyObject, PyObjectRef, PyPayload, PyRef, PyResult,
     builtins::{
-        PyDict, PyFloat, PyFrozenSet, PyInt, PySet, PyStr, PyTuple,
+        PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyRange, PySet, PyStr, PyTuple,
         dict::{PyDictItems, PyDictKeys, PyDictValues},
     },
     class::{PyClassDef, PyClassImpl},
@@ -525,6 +525,44 @@ impl Py<PyList> {
         snapshot.map(Some).map_err(|err| err.into_pyexception(vm))
     }
 
+    /// Read an exact `str`, `bytes` or `range` directly. None of them can
+    /// change or run Python code while being read, so the iterator object and
+    /// its lock would only add a cost to every element.
+    fn try_extend_immutable(
+        iterable: &PyObject,
+        vm: &VirtualMachine,
+    ) -> PyResult<Option<Vec<PyObjectRef>>> {
+        fn collect(
+            items: impl Iterator<Item = PyObjectRef>,
+            len: usize,
+            vm: &VirtualMachine,
+        ) -> PyResult<Option<Vec<PyObjectRef>>> {
+            let mut elements = Vec::new();
+            elements
+                .try_reserve_exact(len)
+                .map_err(|_| vm.no_memory_error())?;
+            elements.extend(items);
+            Ok(Some(elements))
+        }
+
+        if let Some(range) = iterable.downcast_ref_if_exact::<PyRange>(vm) {
+            // Ranges beyond the native integers keep the iterator path.
+            let Some((values, len)) = range.native_values() else {
+                return Ok(None);
+            };
+            collect(values.map(|value| vm.ctx.new_int(value).into()), len, vm)
+        } else if let Some(string) = iterable.downcast_ref_if_exact::<PyStr>(vm) {
+            let chars = string.as_wtf8().code_points();
+            collect(chars.map(|ch| ch.to_pyobject(vm)), string.char_len(), vm)
+        } else if let Some(bytes) = iterable.downcast_ref_if_exact::<PyBytes>(vm) {
+            let bytes = bytes.as_bytes();
+            let items = bytes.iter().map(|&byte| vm.ctx.new_int(byte).into());
+            collect(items, bytes.len(), vm)
+        } else {
+            Ok(None)
+        }
+    }
+
     #[pymethod]
     pub(crate) fn extend(&self, iterable: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
         if let Some(list) = iterable.downcast_ref::<PyList>()
@@ -538,7 +576,11 @@ impl Py<PyList> {
                 .extend_from_slice(tuple.as_slice());
             return Ok(());
         }
-        if let Some(mut new_elements) = Self::try_extend_snapshot(&iterable, vm)? {
+        let snapshot = match Self::try_extend_immutable(&iterable, vm)? {
+            Some(elements) => Some(elements),
+            None => Self::try_extend_snapshot(&iterable, vm)?,
+        };
+        if let Some(mut new_elements) = snapshot {
             self.payload
                 .try_grow(new_elements.len(), vm)?
                 .append(&mut new_elements);
